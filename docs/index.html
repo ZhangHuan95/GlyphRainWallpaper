@@ -390,6 +390,50 @@
       color: #ffffff;
     }
 
+    .custom-theme-controls {
+      grid-column: 2 / 4;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(220, 235, 255, 0.12);
+    }
+
+    .color-field {
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      align-items: center;
+      gap: 8px;
+      min-height: 34px;
+      padding: 0 8px;
+      border: 1px solid rgba(220, 235, 255, 0.16);
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.05);
+      color: #dfe8f5;
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    .color-field input {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .color-field input::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    .color-field input::-webkit-color-swatch {
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 999px;
+    }
+
     .theme-scroll {
       position: relative;
       z-index: 2;
@@ -617,6 +661,25 @@
         <label><input type="radio" name="theme" value="char"><span class="theme-chip" style="--chip-color:#ffd1cb" data-i18n="themeChar">夏亚</span></label>
         <label><input type="radio" name="theme" value="nu"><span class="theme-chip" style="--chip-color:#f6f0cf">ν Gundam</span></label>
         <label><input type="radio" name="theme" value="unicorn"><span class="theme-chip" style="--chip-color:#ffffff" data-i18n="themeUnicorn">独角兽</span></label>
+        <label><input type="radio" name="theme" value="custom"><span class="theme-chip" style="--chip-color:#42f5ff" data-i18n="themeCustom">自定义</span></label>
+      </div>
+      <div class="custom-theme-controls" id="customThemeControls">
+        <label class="color-field">
+          <input id="customBgControl" type="color" value="#020510">
+          <span data-i18n="customBg">背景</span>
+        </label>
+        <label class="color-field">
+          <input id="customTrailControl" type="color" value="#2457b8">
+          <span data-i18n="customTrail">拖尾</span>
+        </label>
+        <label class="color-field">
+          <input id="customHeadControl" type="color" value="#7ffbff">
+          <span data-i18n="customHead">高光</span>
+        </label>
+        <label class="color-field">
+          <input id="customAccentControl" type="color" value="#ff4fd8">
+          <span data-i18n="customAccent">点缀</span>
+        </label>
       </div>
     </div>
     <label class="control-row">
@@ -716,6 +779,14 @@
         <div class="palette-note" data-palette="unicorn"></div>
       </div>
     </section>
+    <section class="theme-step" data-theme="custom" id="customThemeStep">
+      <div class="theme-copy">
+        <div class="theme-number">09</div>
+        <h2 data-i18n="storyCustomTitle">自定义</h2>
+        <p data-i18n="storyCustomCopy">从任意主题出发，调整背景、拖尾、高光和点缀，保存一套只属于你的文字雨配色。</p>
+        <div class="palette-note" data-palette="custom"></div>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -728,6 +799,10 @@
     let columns = [];
     let lastTime = performance.now();
     let language = "zh";
+    let customJumpInProgress = false;
+    if ("scrollRestoration" in history) {
+      history.scrollRestoration = "manual";
+    }
     const themes = {
       unit01: { bg: "#030108", trail: "#4b1b84", head: "#9dff2f", accent: "#ff7a18" },
       terminal: { bg: "#020403", trail: "#005f2f", head: "#aaffbf", accent: "#35ff6d" },
@@ -736,7 +811,8 @@
       zaku: { bg: "#020701", trail: "#24451d", head: "#b8f084", accent: "#ff5f4d" },
       char: { bg: "#080102", trail: "#8e1d2c", head: "#ffd1cb", accent: "#ffb347" },
       nu: { bg: "#010309", trail: "#132b57", head: "#f6f0cf", accent: "#ffcc2e" },
-      unicorn: { bg: "#020204", trail: "#7a1224", head: "#ffffff", accent: "#42f5ff" }
+      unicorn: { bg: "#020204", trail: "#7a1224", head: "#ffffff", accent: "#42f5ff" },
+      custom: { bg: "#020510", trail: "#2457b8", head: "#7ffbff", accent: "#ff4fd8" }
     };
     const paletteLabels = {
       zh: {
@@ -765,6 +841,11 @@
         themeZaku: "扎古",
         themeChar: "夏亚",
         themeUnicorn: "独角兽",
+        themeCustom: "自定义",
+        customBg: "背景",
+        customTrail: "拖尾",
+        customHead: "高光",
+        customAccent: "点缀",
         speed: "下落速度",
         density: "文字列数量",
         size: "文字大小",
@@ -784,7 +865,9 @@
         storyCharCopy: "深红速度感切开黑场，金色高光留下王牌机师的轨迹。",
         storyNuCopy: "深蓝宇宙底色里，暖白和金色像精神感应框架的微光。",
         storyUnicornTitle: "独角兽",
-        storyUnicornCopy: "白色外甲亮到近乎失真，青色和红色从裂缝里溢出。"
+        storyUnicornCopy: "白色外甲亮到近乎失真，青色和红色从裂缝里溢出。",
+        storyCustomTitle: "自定义",
+        storyCustomCopy: "从任意主题出发，调整背景、拖尾、高光和点缀，保存一套只属于你的文字雨配色。"
       },
       en: {
         eyebrow: "macOS live wallpaper",
@@ -798,6 +881,11 @@
         themeZaku: "Zaku",
         themeChar: "Char",
         themeUnicorn: "Unicorn",
+        themeCustom: "Custom",
+        customBg: "Background",
+        customTrail: "Trail",
+        customHead: "Glow",
+        customAccent: "Accent",
         speed: "Speed",
         density: "Columns",
         size: "Text size",
@@ -817,7 +905,9 @@
         storyCharCopy: "Deep red speed slices through the black field, with gold highlights tracing an ace pilot's path.",
         storyNuCopy: "In a deep blue space field, warm white and gold glow like a psycho-frame whisper.",
         storyUnicornTitle: "Unicorn",
-        storyUnicornCopy: "White armor flares near overexposure as cyan and red leak through the cracks."
+        storyUnicornCopy: "White armor flares near overexposure as cyan and red leak through the cracks.",
+        storyCustomTitle: "Custom",
+        storyCustomCopy: "Start from any theme, tune background, trail, glow, and accent, then keep a character-rain palette of your own."
       }
     };
     const controls = {
@@ -827,7 +917,11 @@
       size: document.getElementById("sizeControl"),
       brightness: document.getElementById("brightnessControl"),
       halo: document.getElementById("haloControl"),
-      tail: document.getElementById("tailControl")
+      tail: document.getElementById("tailControl"),
+      customBg: document.getElementById("customBgControl"),
+      customTrail: document.getElementById("customTrailControl"),
+      customHead: document.getElementById("customHeadControl"),
+      customAccent: document.getElementById("customAccentControl")
     };
     const github = {
       owner: "ZhangHuan95",
@@ -881,6 +975,71 @@
       return document.querySelector("input[name='theme']:checked")?.value || "unit01";
     }
 
+    function normalizeHex(value) {
+      return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : "#000000";
+    }
+
+    function readStoredTheme() {
+      try {
+        return globalThis.localStorage?.getItem("glyphRainCustomTheme") || null;
+      } catch {
+        return null;
+      }
+    }
+
+    function writeStoredTheme(theme) {
+      try {
+        globalThis.localStorage?.setItem("glyphRainCustomTheme", JSON.stringify(theme));
+      } catch {
+        // Local file previews can block storage; the live controls still work without persistence.
+      }
+    }
+
+    function clearStoredTheme() {
+      try {
+        globalThis.localStorage?.removeItem("glyphRainCustomTheme");
+      } catch {
+        // Ignore unavailable storage in restricted local preview contexts.
+      }
+    }
+
+    function applyColorControls(theme) {
+      controls.customBg.value = normalizeHex(theme.bg);
+      controls.customTrail.value = normalizeHex(theme.trail);
+      controls.customHead.value = normalizeHex(theme.head);
+      controls.customAccent.value = normalizeHex(theme.accent);
+      document.querySelector("input[name='theme'][value='custom'] + .theme-chip")
+        ?.style.setProperty("--chip-color", controls.customHead.value);
+    }
+
+    function syncCustomThemeFromControls(store = true) {
+      themes.custom = {
+        bg: normalizeHex(controls.customBg.value),
+        trail: normalizeHex(controls.customTrail.value),
+        head: normalizeHex(controls.customHead.value),
+        accent: normalizeHex(controls.customAccent.value)
+      };
+      document.querySelector("input[name='theme'][value='custom'] + .theme-chip")
+        ?.style.setProperty("--chip-color", themes.custom.head);
+      if (store) writeStoredTheme(themes.custom);
+    }
+
+    function restoreCustomTheme() {
+      try {
+        const saved = JSON.parse(readStoredTheme() || "null");
+        if (!saved) return;
+        themes.custom = {
+          bg: normalizeHex(saved.bg),
+          trail: normalizeHex(saved.trail),
+          head: normalizeHex(saved.head),
+          accent: normalizeHex(saved.accent)
+        };
+        applyColorControls(themes.custom);
+      } catch {
+        clearStoredTheme();
+      }
+    }
+
     function applyPageTheme(theme) {
       const root = document.documentElement;
       root.style.setProperty("--theme-bg", theme.bg);
@@ -889,8 +1048,9 @@
       root.style.setProperty("--theme-accent", theme.accent);
     }
 
-    function setTheme(themeKey, rebuild = false) {
+    function setTheme(themeKey, rebuild = false, syncControls = true) {
       if (!themes[themeKey]) return;
+      if (syncControls) applyColorControls(themes[themeKey]);
       const radio = document.querySelector(`input[name='theme'][value='${themeKey}']`);
       if (radio && !radio.checked) radio.checked = true;
       demo.theme = themeKey;
@@ -899,6 +1059,18 @@
         step.classList.toggle("active", step.dataset.theme === demo.theme);
       });
       if (rebuild) resize(true);
+    }
+
+    function goToCustomTheme() {
+      syncCustomThemeFromControls(true);
+      setTheme("custom", false, false);
+      renderPaletteNotes();
+      customJumpInProgress = true;
+      document.getElementById("customThemeStep").scrollIntoView({ behavior: "smooth", block: "center" });
+      window.setTimeout(() => {
+        customJumpInProgress = false;
+        syncThemeFromScroll();
+      }, 900);
     }
 
     function applyLanguage() {
@@ -1096,6 +1268,7 @@
     function syncThemeFromScroll() {
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
       document.getElementById("scrollCue").classList.toggle("hidden", window.scrollY >= maxScroll - 24);
+      if (customJumpInProgress) return;
       const heroBottom = document.getElementById("top").getBoundingClientRect().bottom;
       if (heroBottom > window.innerHeight * 0.42) {
         setTheme("unit01", false);
@@ -1129,13 +1302,28 @@
       applyLanguage();
     });
     window.addEventListener("resize", () => resize(true));
-    [...controls.theme, controls.speed, controls.density, controls.size, controls.brightness, controls.halo, controls.tail].forEach((control) => {
+    [
+      ...controls.theme,
+      controls.speed,
+      controls.density,
+      controls.size,
+      controls.brightness,
+      controls.halo,
+      controls.tail
+    ].forEach((control) => {
       control.addEventListener("input", () => readControls(control !== controls.brightness && control !== controls.halo));
       control.addEventListener("change", () => readControls(control !== controls.brightness && control !== controls.halo));
     });
+    [controls.customBg, controls.customTrail, controls.customHead, controls.customAccent].forEach((control) => {
+      control.addEventListener("input", goToCustomTheme);
+      control.addEventListener("change", goToCustomTheme);
+    });
+    restoreCustomTheme();
     applyLanguage();
     loadGitHubMeta();
+    document.querySelector("input[name='theme'][value='unit01']").checked = true;
     readControls(true);
+    window.scrollTo(0, 0);
     syncThemeFromScroll();
     requestAnimationFrame(frame);
   </script>
