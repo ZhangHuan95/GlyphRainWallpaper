@@ -1,0 +1,103 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.2.0"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build macOS app and publish release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            VERSION="${{ inputs.version }}"
+            TAG_NAME="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build app bundle
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          chmod +x Scripts/build-app.sh
+          Scripts/build-app.sh
+
+      - name: Ad-hoc sign app
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --force --deep --sign - "dist/GlyphRainWallpaper.app"
+
+      - name: Package app
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          ZIP_NAME="GlyphRainWallpaper-${VERSION}-macOS.zip"
+          CHECKSUM_NAME="${ZIP_NAME}.sha256"
+          ditto -c -k --sequesterRsrc --keepParent "dist/GlyphRainWallpaper.app" "dist/${ZIP_NAME}"
+          shasum -a 256 "dist/${ZIP_NAME}" | tee "dist/${CHECKSUM_NAME}"
+          echo "zip_path=dist/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=dist/${CHECKSUM_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlyphRainWallpaper-${{ steps.version.outputs.version }}-macOS
+          path: |
+            ${{ steps.package.outputs.zip_path }}
+            ${{ steps.package.outputs.checksum_path }}
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+          CHECKSUM_PATH: ${{ steps.package.outputs.checksum_path }}
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            git tag "${TAG_NAME}"
+            git push origin "${TAG_NAME}"
+          fi
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "${ZIP_PATH}" "${CHECKSUM_PATH}" --clobber
+            gh release edit "${TAG_NAME}" \
+              --title "Glyph Rain Wallpaper ${VERSION}" \
+              --notes "macOS 13+ menu bar live wallpaper build. This build is ad-hoc signed and not notarized."
+          else
+            gh release create "${TAG_NAME}" \
+              "${ZIP_PATH}" \
+              "${CHECKSUM_PATH}" \
+              --title "Glyph Rain Wallpaper ${VERSION}" \
+              --notes "macOS 13+ menu bar live wallpaper build. This build is ad-hoc signed and not notarized."
+          fi
