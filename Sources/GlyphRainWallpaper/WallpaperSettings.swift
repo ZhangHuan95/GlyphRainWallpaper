@@ -18,6 +18,7 @@ enum ColorPreset: String, CaseIterable, Codable {
     case char = "moonlight"
     case nu = "berserk"
     case unicorn = "stealth"
+    case custom
 
     func displayName(language: AppLanguage) -> String {
         switch self {
@@ -29,6 +30,7 @@ enum ColorPreset: String, CaseIterable, Codable {
         case .char: language.text(.presetChar)
         case .nu: language.text(.presetNu)
         case .unicorn: language.text(.presetUnicorn)
+        case .custom: language.text(.presetCustom)
         }
     }
 
@@ -42,6 +44,7 @@ enum ColorPreset: String, CaseIterable, Codable {
         case .char: language.text(.presetStoryChar)
         case .nu: language.text(.presetStoryNu)
         case .unicorn: language.text(.presetStoryUnicorn)
+        case .custom: language.text(.presetStoryCustom)
         }
     }
 
@@ -111,7 +114,74 @@ enum ColorPreset: String, CaseIterable, Codable {
                 "accent": "#ff174c",
                 "magenta": "#42f5ff"
             ]
+        case .custom:
+            WallpaperTheme.defaultCustom.payload
         }
+    }
+}
+
+struct WallpaperTheme: Codable, Equatable {
+    var background: String
+    var trail: String
+    var head: String
+    var accent: String
+    var magenta: String
+
+    static let defaultCustom = WallpaperTheme(
+        background: "#020510",
+        trail: "#2457b8",
+        head: "#7ffbff",
+        accent: "#ff4fd8",
+        magenta: "#ff4fd8"
+    )
+
+    init(
+        background: String,
+        trail: String,
+        head: String,
+        accent: String,
+        magenta: String
+    ) {
+        self.background = background
+        self.trail = trail
+        self.head = head
+        self.accent = accent
+        self.magenta = magenta
+    }
+
+    init(payload: [String: String]) {
+        let fallback = Self.defaultCustom
+        background = Self.normalizedHex(payload["background"], fallback: fallback.background)
+        trail = Self.normalizedHex(payload["trail"], fallback: fallback.trail)
+        head = Self.normalizedHex(payload["head"], fallback: fallback.head)
+        accent = Self.normalizedHex(payload["accent"], fallback: fallback.accent)
+        magenta = Self.normalizedHex(payload["magenta"] ?? payload["accent"], fallback: accent)
+    }
+
+    var payload: [String: String] {
+        [
+            "background": background,
+            "trail": trail,
+            "head": head,
+            "accent": accent,
+            "magenta": magenta
+        ]
+    }
+
+    private static func normalizedHex(_ value: String?, fallback: String) -> String {
+        guard var raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return fallback
+        }
+        if raw.hasPrefix("#") {
+            raw.removeFirst()
+        }
+        if raw.count == 3 {
+            raw = raw.map { "\($0)\($0)" }.joined()
+        }
+        guard raw.count == 6, raw.allSatisfy(\.isHexDigit) else {
+            return fallback
+        }
+        return "#\(raw.uppercased())"
     }
 }
 
@@ -133,6 +203,7 @@ struct WallpaperSettings: Codable {
     var launchAtLogin: Bool = false
     var language: AppLanguage = .system
     var preset: ColorPreset = .unit01
+    var customTheme: WallpaperTheme = .defaultCustom
     var disabledScreenIDs: Set<String> = []
 
     mutating func resetVisualSettings() {
@@ -157,6 +228,7 @@ struct WallpaperSettings: Codable {
         case launchAtLogin
         case language
         case preset
+        case customTheme
         case disabledScreenIDs
     }
 
@@ -174,6 +246,7 @@ struct WallpaperSettings: Codable {
         launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         preset = try container.decodeIfPresent(ColorPreset.self, forKey: .preset) ?? .unit01
+        customTheme = try container.decodeIfPresent(WallpaperTheme.self, forKey: .customTheme) ?? .defaultCustom
         disabledScreenIDs = try container.decodeIfPresent(Set<String>.self, forKey: .disabledScreenIDs) ?? []
     }
 
@@ -208,7 +281,7 @@ struct WallpaperSettings: Codable {
             "glow": glow,
             "glowLength": glowLength,
             "paused": isPaused,
-            "preset": preset.payload,
+            "preset": activeThemePayload,
             "targetPresets": [
                 ["label": "4K 16:9", "width": 3840, "height": 2160],
                 ["label": "MacBook Pro 16", "width": 3456, "height": 2234],
@@ -224,6 +297,10 @@ struct WallpaperSettings: Codable {
         }
 
         return json
+    }
+
+    var activeThemePayload: [String: String] {
+        preset == .custom ? customTheme.payload : preset.payload
     }
 }
 

@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenMenuItems: [String: NSMenuItem] = [:]
     private var menusByKey: [WallpaperSettingKey: [NSMenuItem]] = [:]
     private var presetButtons: [PresetButton] = []
+    private var customColorWells: [CustomColorKey: CustomColorWell] = [:]
     private weak var presetStoryLabel: NSTextField?
     private var language: AppLanguage {
         settings.values.language
@@ -117,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeControlPanelItem() -> NSMenuItem {
         let item = NSMenuItem()
-        let panel = ControlPanelView(frame: NSRect(x: 0, y: 0, width: 620, height: 352))
+        let panel = ControlPanelView(frame: NSRect(x: 0, y: 0, width: 620, height: 404))
 
         let colorLabel = NSTextField(labelWithString: language.text(.colorPreset))
         colorLabel.font = .systemFont(ofSize: 12, weight: .medium)
@@ -126,20 +127,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.addSubview(colorLabel)
         panel.addSubview(makePresetGrid())
         panel.addSubview(makePresetStoryLabel())
+        panel.addSubview(makeCustomColorRow())
 
-        panel.addSubview(makePanelSliderRow(title: language.text(.speed), key: .speed, y: 132))
-        panel.addSubview(makePanelSliderRow(title: language.text(.density), key: .density, y: 166))
-        panel.addSubview(makePanelSliderRow(title: language.text(.textSize), key: .textScale, y: 200))
-        panel.addSubview(makePanelSliderRow(title: language.text(.brightness), key: .brightness, y: 234))
-        panel.addSubview(makePanelSliderRow(title: language.text(.glow), key: .glow, y: 268))
-        panel.addSubview(makePanelSliderRow(title: language.text(.glowLength), key: .glowLength, y: 302))
+        panel.addSubview(makePanelSliderRow(title: language.text(.speed), key: .speed, y: 178))
+        panel.addSubview(makePanelSliderRow(title: language.text(.density), key: .density, y: 212))
+        panel.addSubview(makePanelSliderRow(title: language.text(.textSize), key: .textScale, y: 246))
+        panel.addSubview(makePanelSliderRow(title: language.text(.brightness), key: .brightness, y: 280))
+        panel.addSubview(makePanelSliderRow(title: language.text(.glow), key: .glow, y: 314))
+        panel.addSubview(makePanelSliderRow(title: language.text(.glowLength), key: .glowLength, y: 348))
 
         item.view = panel
         return item
     }
 
     private func makePresetGrid() -> NSView {
-        let grid = ControlPanelView(frame: NSRect(x: 142, y: 10, width: 456, height: 72))
+        let grid = ControlPanelView(frame: NSRect(x: 142, y: 10, width: 456, height: 94))
         let columnWidth: CGFloat = 108
         let gap: CGFloat = 8
         presetButtons.removeAll()
@@ -176,9 +178,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         story.textColor = .secondaryLabelColor
         story.maximumNumberOfLines = 2
         story.lineBreakMode = .byTruncatingTail
-        story.frame = NSRect(x: 142, y: 72, width: 456, height: 42)
+        story.frame = NSRect(x: 142, y: 104, width: 456, height: 36)
         presetStoryLabel = story
         return story
+    }
+
+    private func makeCustomColorRow() -> NSView {
+        let row = ControlPanelView(frame: NSRect(x: 18, y: 140, width: 580, height: 32))
+        let colors = currentThemePayload()
+        customColorWells.removeAll()
+
+        let items: [(CustomColorKey, L10nKey, String)] = [
+            (.background, .customBackground, colors["background"] ?? "#000000"),
+            (.trail, .customTrail, colors["trail"] ?? "#000000"),
+            (.head, .customHead, colors["head"] ?? "#ffffff"),
+            (.accent, .customAccent, colors["accent"] ?? "#ffffff")
+        ]
+
+        for (index, item) in items.enumerated() {
+            let x = CGFloat(index) * 145
+            let label = NSTextField(labelWithString: language.text(item.1))
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            label.textColor = .secondaryLabelColor
+            label.frame = NSRect(x: x, y: 6, width: 72, height: 18)
+
+            let well = CustomColorWell(frame: NSRect(x: x + 76, y: 2, width: 44, height: 24))
+            well.colorKey = item.0
+            well.target = self
+            well.action = #selector(customColorChanged(_:))
+            well.color = NSColor(hexString: item.2) ?? .white
+
+            row.addSubview(label)
+            row.addSubview(well)
+            customColorWells[item.0] = well
+        }
+
+        return row
     }
 
     private func makePanelSliderRow(title: String, key: WallpaperSettingKey, y: CGFloat) -> NSView {
@@ -330,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.isSelectedPreset = isSelected
         }
         presetStoryLabel?.stringValue = settings.values.preset.story(language: language)
+        refreshCustomColorWells()
     }
 
     @objc private func selectPresetPopup(_ sender: PresetPopupButton) {
@@ -339,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
         settings.values.preset = preset
         settings.save()
+        refreshPresetControls()
         broadcastSettings()
     }
 
@@ -347,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard ColorPreset.allCases.indices.contains(index) else { return }
         settings.values.preset = ColorPreset.allCases[index]
         settings.save()
+        refreshPresetControls()
         broadcastSettings()
     }
 
@@ -356,6 +394,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let preset = ColorPreset(rawValue: rawValue)
         else { return }
         settings.values.preset = preset
+        settings.save()
+        refreshPresetControls()
+        broadcastSettings()
+    }
+
+    @objc private func customColorChanged(_ sender: CustomColorWell) {
+        guard let key = sender.colorKey else { return }
+        var theme = settings.values.preset == .custom
+            ? settings.values.customTheme
+            : WallpaperTheme(payload: settings.values.activeThemePayload)
+
+        let hex = sender.color.hexString
+        switch key {
+        case .background:
+            theme.background = hex
+        case .trail:
+            theme.trail = hex
+        case .head:
+            theme.head = hex
+        case .accent:
+            theme.accent = hex
+            theme.magenta = hex
+        }
+
+        settings.values.customTheme = theme
+        settings.values.preset = .custom
         settings.save()
         refreshPresetControls()
         broadcastSettings()
@@ -511,6 +575,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         "\(title): \(level)/10"
     }
 
+    private func currentThemePayload() -> [String: String] {
+        settings.values.activeThemePayload
+    }
+
+    private func refreshCustomColorWells() {
+        let colors = currentThemePayload()
+        customColorWells[.background]?.color = NSColor(hexString: colors["background"] ?? "#000000") ?? .black
+        customColorWells[.trail]?.color = NSColor(hexString: colors["trail"] ?? "#000000") ?? .black
+        customColorWells[.head]?.color = NSColor(hexString: colors["head"] ?? "#ffffff") ?? .white
+        customColorWells[.accent]?.color = NSColor(hexString: colors["accent"] ?? "#ffffff") ?? .white
+    }
+
     private func showLaunchAtLoginError(_ error: Error) {
         let alert = NSAlert()
         alert.messageText = language.text(.launchErrorTitle)
@@ -528,6 +604,17 @@ private struct SettingOption {
 private struct SettingSelection {
     let key: WallpaperSettingKey
     let value: Double
+}
+
+private enum CustomColorKey {
+    case background
+    case trail
+    case head
+    case accent
+}
+
+private final class CustomColorWell: NSColorWell {
+    var colorKey: CustomColorKey?
 }
 
 private final class SettingSlider: NSSlider {
@@ -579,5 +666,35 @@ private extension Double {
 private extension Comparable {
     func clamped(to limits: ClosedRange<Self>) -> Self {
         min(max(self, limits.lowerBound), limits.upperBound)
+    }
+}
+
+private extension NSColor {
+    convenience init?(hexString: String) {
+        var raw = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("#") {
+            raw.removeFirst()
+        }
+        if raw.count == 3 {
+            raw = raw.map { "\($0)\($0)" }.joined()
+        }
+        guard raw.count == 6, raw.allSatisfy(\.isHexDigit), let value = Int(raw, radix: 16) else {
+            return nil
+        }
+
+        self.init(
+            srgbRed: CGFloat((value >> 16) & 0xff) / 255,
+            green: CGFloat((value >> 8) & 0xff) / 255,
+            blue: CGFloat(value & 0xff) / 255,
+            alpha: 1
+        )
+    }
+
+    var hexString: String {
+        let color = usingColorSpace(.sRGB) ?? self
+        let red = Int(round(color.redComponent.clamped(to: 0...1) * 255))
+        let green = Int(round(color.greenComponent.clamped(to: 0...1) * 255))
+        let blue = Int(round(color.blueComponent.clamped(to: 0...1) * 255))
+        return String(format: "#%02X%02X%02X", red, green, blue)
     }
 }

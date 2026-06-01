@@ -81,6 +81,7 @@ enum L10nKey: String {
     case presetChar
     case presetNu
     case presetUnicorn
+    case presetCustom
     case presetStoryUnit01
     case presetStoryTerminal
     case presetStoryAlert
@@ -89,6 +90,11 @@ enum L10nKey: String {
     case presetStoryChar
     case presetStoryNu
     case presetStoryUnicorn
+    case presetStoryCustom
+    case customBackground
+    case customTrail
+    case customHead
+    case customAccent
 }
 
 enum L10n {
@@ -279,9 +285,9 @@ enum L10n {
             .japanese: "初号機 パープル/グリーン"
         ],
         .presetTerminal: [
-            .english: "Classic Terminal",
-            .simplifiedChinese: "经典终端",
-            .japanese: "クラシック端末"
+            .english: "Matrix Green",
+            .simplifiedChinese: "黑客帝国绿",
+            .japanese: "マトリックス グリーン"
         ],
         .presetAlert: [
             .english: "Angel Alert",
@@ -313,15 +319,20 @@ enum L10n {
             .simplifiedChinese: "独角兽精神感应框架",
             .japanese: "ユニコーン サイコフレーム"
         ],
+        .presetCustom: [
+            .english: "Custom",
+            .simplifiedChinese: "自定义",
+            .japanese: "カスタム"
+        ],
         .presetStoryUnit01: [
             .english: "Unit-01 awakening: purple armor, green signal text, orange emergency sparks.",
             .simplifiedChinese: "初号机觉醒：紫色装甲、荧光绿信号文字、橙色警报火花。",
             .japanese: "初号機覚醒: 紫の装甲、緑の信号文字、オレンジの警報火花。"
         ],
         .presetStoryTerminal: [
-            .english: "Old terminal room: black screen, phosphor green text, mint afterglow.",
-            .simplifiedChinese: "老式终端室：黑底、磷光绿字符、薄荷色余辉。",
-            .japanese: "古い端末室: 黒い画面、蛍光グリーン文字、ミント残光。"
+            .english: "Matrix code stream: black void, phosphor green glyphs, mint digital afterglow.",
+            .simplifiedChinese: "黑客帝国代码流：黑色虚空、磷光绿字符、薄荷色数字余辉。",
+            .japanese: "マトリックスのコード流: 黒い空間、蛍光グリーン文字、ミント色の残光。"
         ],
         .presetStoryAlert: [
             .english: "Angel contact alarm: red-purple pressure, acid yellow heads, orange flashes.",
@@ -352,6 +363,31 @@ enum L10n {
             .english: "Unicorn NT-D: white armor, red psycho-frame glow, cyan data noise.",
             .simplifiedChinese: "独角兽 NT-D：纯白装甲、红色精神骨架、青色数据噪声。",
             .japanese: "ユニコーン NT-D: 白い装甲、赤いサイコフレーム、シアンノイズ。"
+        ],
+        .presetStoryCustom: [
+            .english: "Custom palette: edit the four colors below and save a character rain of your own.",
+            .simplifiedChinese: "自定义配色：调整下方四个颜色，保存只属于你的文字雨。",
+            .japanese: "カスタム配色: 下の4色を調整して、自分だけの文字雨に。"
+        ],
+        .customBackground: [
+            .english: "Background",
+            .simplifiedChinese: "背景",
+            .japanese: "背景"
+        ],
+        .customTrail: [
+            .english: "Trail",
+            .simplifiedChinese: "拖尾",
+            .japanese: "軌跡"
+        ],
+        .customHead: [
+            .english: "Glow",
+            .simplifiedChinese: "高光",
+            .japanese: "発光"
+        ],
+        .customAccent: [
+            .english: "Accent",
+            .simplifiedChinese: "点缀",
+            .japanese: "アクセント"
         ]
     ]
 }

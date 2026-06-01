@@ -84,6 +84,10 @@
         return Array.from({ length: count }, (_, index) => previousGlyphs?.[index] ?? randomCharacter());
       }
 
+      function resizeAccentMarks(previousMarks, count, columnIndex) {
+        return Array.from({ length: count }, (_, row) => previousMarks?.[row] ?? stableNoise(columnIndex * 4096 + row, 9) > 0.945);
+      }
+
       function hexToRgb(hex) {
         const raw = hex.replace("#", "");
         const int = Number.parseInt(raw.length === 3 ? raw.split("").map((x) => x + x).join("") : raw, 16);
@@ -184,6 +188,7 @@
           rowCount,
           tailLength,
           glyphs: resizeGlyphs(previousColumn?.glyphs, rowCount),
+          accents: resizeAccentMarks(previousColumn?.accents, rowCount, index),
           brightnessSeed: stableNoise(index, 6) * 6.28,
           colorShift: stableNoise(index, 7)
         };
@@ -207,6 +212,7 @@
           const crossedHeadRow = (previousHeadRow + step) % column.rowCount;
           const refreshRow = (crossedHeadRow - column.tailLength - 1 + column.rowCount) % column.rowCount;
           column.glyphs[refreshRow] = randomCharacter();
+          column.accents[refreshRow] = Math.random() < 0.055;
         }
 
         column.lastHeadRow = currentHeadRow;
@@ -252,12 +258,13 @@
             brightnessCurve = 0.055;
             colorBlend = 0;
           }
-          const frontRgb = column.colorShift > 0.82 && distance < 2 ? state.colors.accentRgb : state.colors.headRgb;
-          const tailRgb = distance % 17 === 0 && colorBlend < 0.22 ? state.colors.magentaRgb : state.colors.trailRgb;
-          const glyphRgb = mixRgb(tailRgb, frontRgb, colorBlend);
+          const useAccent = column.accents[row];
+          const frontRgb = useAccent ? state.colors.accentRgb : state.colors.headRgb;
+          const baseRgb = mixRgb(state.colors.trailRgb, frontRgb, colorBlend);
+          const glyphRgb = useAccent ? mixRgb(baseRgb, state.colors.accentRgb, 0.32) : baseRgb;
           const exposure = Math.pow(state.brightness, 1.18);
-          const glyphAlpha = brightnessCurve * exposure;
-          const haloAlpha = haloAlphaByLevel[glowLevel - 1] * Math.pow(colorBlend, 0.8) * exposure;
+          const glyphAlpha = brightnessCurve * exposure * (useAccent ? 1.08 : 1);
+          const haloAlpha = haloAlphaByLevel[glowLevel - 1] * Math.pow(colorBlend, 0.8) * exposure * (useAccent ? 1.18 : 1);
 
           ctx.globalCompositeOperation = "source-over";
           ctx.shadowBlur = 0;
