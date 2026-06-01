@@ -61,9 +61,17 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
           ZIP_NAME="GlyphRainWallpaper-${VERSION}-macOS.zip"
-          CHECKSUM_NAME="${ZIP_NAME}.sha256"
+          DMG_NAME="GlyphRainWallpaper-${VERSION}-macOS.dmg"
+          CHECKSUM_NAME="GlyphRainWallpaper-${VERSION}-macOS.sha256"
           ditto -c -k --sequesterRsrc --keepParent "dist/GlyphRainWallpaper.app" "dist/${ZIP_NAME}"
-          shasum -a 256 "dist/${ZIP_NAME}" | tee "dist/${CHECKSUM_NAME}"
+          hdiutil create \
+            -volname "Glyph Rain Wallpaper" \
+            -srcfolder "dist/GlyphRainWallpaper.app" \
+            -ov \
+            -format UDZO \
+            "dist/${DMG_NAME}"
+          shasum -a 256 "dist/${DMG_NAME}" "dist/${ZIP_NAME}" | tee "dist/${CHECKSUM_NAME}"
+          echo "dmg_path=dist/${DMG_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_path=dist/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "checksum_path=dist/${CHECKSUM_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -72,6 +80,7 @@ jobs:
         with:
           name: GlyphRainWallpaper-${{ steps.version.outputs.version }}-macOS
           path: |
+            ${{ steps.package.outputs.dmg_path }}
             ${{ steps.package.outputs.zip_path }}
             ${{ steps.package.outputs.checksum_path }}
 
@@ -81,6 +90,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
           VERSION: ${{ steps.version.outputs.version }}
+          DMG_PATH: ${{ steps.package.outputs.dmg_path }}
           ZIP_PATH: ${{ steps.package.outputs.zip_path }}
           CHECKSUM_PATH: ${{ steps.package.outputs.checksum_path }}
         run: |
@@ -90,14 +100,15 @@ jobs:
             git push origin "${TAG_NAME}"
           fi
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "${ZIP_PATH}" "${CHECKSUM_PATH}" --clobber
+            gh release upload "${TAG_NAME}" "${DMG_PATH}" "${ZIP_PATH}" "${CHECKSUM_PATH}" --clobber
             gh release edit "${TAG_NAME}" \
               --title "Glyph Rain Wallpaper ${VERSION}" \
-              --notes "macOS 13+ menu bar live wallpaper build. This build is ad-hoc signed and not notarized."
+              --notes "macOS 13+ menu bar live wallpaper build. Download the DMG for the normal macOS app package. This build is ad-hoc signed and not notarized."
           else
             gh release create "${TAG_NAME}" \
+              "${DMG_PATH}" \
               "${ZIP_PATH}" \
               "${CHECKSUM_PATH}" \
               --title "Glyph Rain Wallpaper ${VERSION}" \
-              --notes "macOS 13+ menu bar live wallpaper build. This build is ad-hoc signed and not notarized."
+              --notes "macOS 13+ menu bar live wallpaper build. Download the DMG for the normal macOS app package. This build is ad-hoc signed and not notarized."
           fi
