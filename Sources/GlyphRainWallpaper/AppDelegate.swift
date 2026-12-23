@@ -11,18 +11,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var presetButtons: [PresetButton] = []
     private var customColorWells: [CustomColorKey: CustomColorWell] = [:]
     private weak var presetStoryLabel: NSTextField?
+    private var powerStateObserver: NSObjectProtocol?
+    private var screensAsleep = false
+    private var sessionInactive = false
+    private var screenLocked = false
     private var language: AppLanguage {
         settings.values.language
+    }
+
+    private var isSystemSuspended: Bool {
+        screensAsleep || sessionInactive || screenLocked
+    }
+
+    private var currentMaxFps: Int {
+        ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : 60
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureStatusItem()
         rebuildWallpapers(staggerSecondaryScreens: true)
 
-        NSWorkspace.shared.notificationCenter.addObserver(
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
             self,
             selector: #selector(activeSpaceDidChange),
             name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidSleep),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidWake),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(sessionDidResignActive),
+            name: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(sessionDidBecomeActive),
+            name: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil
+        )
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(screenDidLock),
+            name: Notification.Name("com.apple.screenIsLocked"),
+            object: nil
+        )
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(screenDidUnlock),
+            name: Notification.Name("com.apple.screenIsUnlocked"),
             object: nil
         )
 
@@ -32,11 +83,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                self.syncRuntimePowerState()
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        settings.flushPendingSave()
+        if let powerStateObserver {
+            NotificationCenter.default.removeObserver(powerStateObserver)
+            self.powerStateObserver = nil
+        }
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
+        for controller in screenControllers.values {
+            controller.shutdown()
+        }
+        screenControllers.removeAll()
     }
 
     @objc private func activeSpaceDidChange() {
@@ -48,6 +120,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func screenParametersDidChange() {
         rebuildWallpapers(staggerSecondaryScreens: false)
         configureStatusItem()
+    }
+
+    @objc private func screensDidSleep() {
+        screensAsleep = true
+        syncRuntimePowerState()
+    }
+
+    @objc private func screensDidWake() {
+        screensAsleep = false
+        syncRuntimePowerState()
+    }
+
+    @objc private func sessionDidResignActive() {
+        sessionInactive = true
+        syncRuntimePowerState()
+    }
+
+    @objc private func sessionDidBecomeActive() {
+        sessionInactive = false
+        syncRuntimePowerState()
+    }
+
+    @objc private func screenDidLock() {
+        screenLocked = true
+        syncRuntimePowerState()
+    }
+
+    @objc private func screenDidUnlock() {
+        screenLocked = false
+        syncRuntimePowerState()
+    }
+
+    private func syncRuntimePowerState() {
+        let suspended = isSystemSuspended
+        let fps = currentMaxFps
+        for controller in screenControllers.values {
+            controller.setMaxFps(fps)
+            controller.setSystemSuspended(suspended)
+        }
     }
 
     private func configureStatusItem() {
@@ -418,9 +529,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             theme.magenta = hex
         }
 
+        if settings.values.preset == .custom && settings.values.customTheme == theme {
+            return
+        }
+
         settings.values.customTheme = theme
         settings.values.preset = .custom
-        settings.save()
+        settings.scheduleSave()
         refreshPresetControls()
         broadcastSettings()
     }
@@ -439,8 +554,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sender.doubleValue = Double(level)
         sender.parentMenuItem?.title = settingTitle(title: sender.titlePrefix, level: level)
         sender.valueLabel?.stringValue = sender.valueLabelShowsValueOnly ? "\(level)/10" : settingTitle(title: sender.titlePrefix, level: level)
-        settings.values.setValue(settingValue(for: key, level: level), for: key)
-        settings.save()
+        let newValue = settingValue(for: key, level: level)
+        guard !newValue.isNearlyEqual(to: settings.values.value(for: key)) else { return }
+        settings.values.setValue(newValue, for: key)
+        settings.scheduleSave()
         broadcastSettings()
     }
 
@@ -507,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expectedIDs = currentIDs.subtracting(settings.values.disabledScreenIDs)
 
         for (id, controller) in screenControllers where !expectedIDs.contains(id) {
-            controller.close()
+            controller.shutdown()
             screenControllers.removeValue(forKey: id)
         }
 
@@ -517,17 +634,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             if let controller = screenControllers[id] {
                 controller.update(screen: screen, settings: settings.values)
+                controller.setMaxFps(currentMaxFps)
+                controller.setSystemSuspended(isSystemSuspended)
                 controller.show()
             } else {
                 if staggerSecondaryScreens && index > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180 * index)) { [weak self] in
-                        guard let self, self.screenControllers[id] == nil else { return }
+                        guard
+                            let self,
+                            self.screenControllers[id] == nil,
+                            !self.settings.values.disabledScreenIDs.contains(id)
+                        else { return }
                         let controller = WallpaperWindowController(screen: screen, settings: self.settings.values)
+                        controller.setMaxFps(self.currentMaxFps)
+                        controller.setSystemSuspended(self.isSystemSuspended)
                         self.screenControllers[id] = controller
                         controller.show()
                     }
                 } else {
                     let controller = WallpaperWindowController(screen: screen, settings: settings.values)
+                    controller.setMaxFps(currentMaxFps)
+                    controller.setSystemSuspended(isSystemSuspended)
                     screenControllers[id] = controller
                     controller.show()
                 }

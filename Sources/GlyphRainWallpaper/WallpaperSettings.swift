@@ -272,41 +272,16 @@ struct WallpaperSettings: Codable {
         }
     }
 
-    var javaScriptPayload: String {
-        let payload: [String: Any] = [
-            "speed": speed,
-            "density": density,
-            "textScale": textScale,
-            "brightness": brightness,
-            "glow": glow,
-            "glowLength": glowLength,
-            "paused": isPaused,
-            "preset": activeThemePayload,
-            "targetPresets": [
-                ["label": "4K 16:9", "width": 3840, "height": 2160],
-                ["label": "MacBook Pro 16", "width": 3456, "height": 2234],
-                ["label": "MacBook Pro 14", "width": 3024, "height": 1964]
-            ]
-        ]
-
-        guard
-            let data = try? JSONSerialization.data(withJSONObject: payload),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            return "{}"
-        }
-
-        return json
-    }
-
     var activeThemePayload: [String: String] {
         preset == .custom ? customTheme.payload : preset.payload
     }
 }
 
+@MainActor
 final class WallpaperSettingsStore {
     private let key = "GlyphRainWallpaper.settings.v1"
     private let defaults: UserDefaults
+    private var pendingSaveTask: Task<Void, Never>?
 
     var values: WallpaperSettings
 
@@ -324,8 +299,24 @@ final class WallpaperSettingsStore {
     }
 
     func save() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
         guard let data = try? JSONEncoder().encode(values) else { return }
         defaults.set(data, forKey: key)
+    }
+
+    func scheduleSave(delayNanoseconds: UInt64 = 250_000_000) {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled else { return }
+            self?.save()
+        }
+    }
+
+    func flushPendingSave() {
+        guard pendingSaveTask != nil else { return }
+        save()
     }
 
     private func migrateLegacyValuesIfNeeded() {

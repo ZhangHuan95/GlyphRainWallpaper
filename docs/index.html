@@ -59,6 +59,7 @@
       width: 100vw;
       height: 100vh;
       background: #020309;
+      contain: strict;
     }
 
     .page-vignette {
@@ -66,6 +67,7 @@
       inset: 0;
       z-index: 1;
       pointer-events: none;
+      contain: strict;
       background:
         radial-gradient(circle at 84% 22%, color-mix(in srgb, var(--theme-accent) 14%, transparent), transparent 24%),
         linear-gradient(90deg, rgba(5, 6, 10, 0.9) 0%, rgba(5, 6, 10, 0.48) 48%, rgba(5, 6, 10, 0.18) 100%),
@@ -790,16 +792,31 @@
   </main>
 
   <script>
-    const canvas = document.getElementById("rain");
-    const ctx = canvas.getContext("2d", { alpha: false });
+    let canvas = document.getElementById("rain");
     const chars = "アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ#$%&*+-/[]{}";
+    const totalGlyphCount = chars.length;
+    const CURVE_LUT_SIZE = 256;
+
     let width = 0;
     let height = 0;
     let dpr = 1;
-    let columns = [];
+    let fontSize = 20;
+    let rowStep = 25;
+    let colCount = 0;
+    let rowCount = 0;
+    let maxTailLength = 0;
+    let colData = null;       // Float32Array(colCount * 4): [x, head, tail, rows]
+    let colLastHead = null;   // Int32Array(colCount)
+    let colSpeed = null;      // Float32Array(colCount)
+    let gridBytes = null;     // Uint8Array(colCount * rowCount): bit 7 = accent, bits 0..6 = glyphIndex
+    let gridDirty = true;
     let lastTime = performance.now();
+    let lastRenderTime = 0;
+    let rafId = 0;
     let language = "zh";
     let customJumpInProgress = false;
+    let activeThemeApplied = "";
+
     if ("scrollRestoration" in history) {
       history.scrollRestoration = "manual";
     }
@@ -923,6 +940,21 @@
       customHead: document.getElementById("customHeadControl"),
       customAccent: document.getElementById("customAccentControl")
     };
+    const domCache = {
+      scrollCue: document.getElementById("scrollCue"),
+      heroTop: document.getElementById("top"),
+      langCode: document.getElementById("langCode"),
+      customStep: document.getElementById("customThemeStep"),
+      customChip: document.querySelector("input[name='theme'][value='custom'] + .theme-chip"),
+      themeSteps: [...document.querySelectorAll(".theme-step")],
+      i18nNodes: [...document.querySelectorAll("[data-i18n]")],
+      paletteNodes: [...document.querySelectorAll("[data-palette]")],
+      rangeInputs: [...document.querySelectorAll(".control-row input[type='range']")].map((input) => ({
+        input,
+        output: input.parentElement.querySelector("output")
+      })),
+      themeRadios: Object.fromEntries([...controls.theme].map((r) => [r.value, r]))
+    };
     const github = {
       owner: "ZhangHuan95",
       repo: "GlyphRainWallpaper"
@@ -936,14 +968,24 @@
       halo: 1,
       tail: 20
     };
+    const cachedPalette = {
+      bgHex: "#030108",
+      bg: [3 / 255, 1 / 255, 8 / 255],
+      trail: [75 / 255, 27 / 255, 132 / 255],
+      head: [157 / 255, 255 / 255, 47 / 255],
+      accent: [255 / 255, 122 / 255, 24 / 255],
+      trailRgb: { r: 75, g: 27, b: 132 },
+      headRgb: { r: 157, g: 255, b: 47 },
+      accentRgb: { r: 255, g: 122, b: 24 }
+    };
 
-    function pick() {
-      return chars[Math.floor(Math.random() * chars.length)];
+    function pickIndex() {
+      return (Math.random() * totalGlyphCount) | 0;
     }
 
     function hexToRgb(hex) {
-      const raw = hex.replace("#", "");
-      const value = Number.parseInt(raw, 16);
+      const raw = (hex || "#000000").replace("#", "");
+      const value = Number.parseInt(raw, 16) || 0;
       return {
         r: (value >> 16) & 255,
         g: (value >> 8) & 255,
@@ -951,16 +993,28 @@
       };
     }
 
-    function mix(a, b, t) {
-      return {
-        r: Math.round(a.r + (b.r - a.r) * t),
-        g: Math.round(a.g + (b.g - a.g) * t),
-        b: Math.round(a.b + (b.b - a.b) * t)
-      };
-    }
-
-    function rgba(c, a) {
-      return `rgba(${c.r}, ${c.g}, ${c.b}, ${a})`;
+    function refreshCachedPalette() {
+      const theme = themes[demo.theme];
+      const bg = hexToRgb(theme.bg);
+      const trail = hexToRgb(theme.trail);
+      const head = hexToRgb(theme.head);
+      const accent = hexToRgb(theme.accent);
+      cachedPalette.bgHex = theme.bg;
+      cachedPalette.bg[0] = bg.r / 255;
+      cachedPalette.bg[1] = bg.g / 255;
+      cachedPalette.bg[2] = bg.b / 255;
+      cachedPalette.trail[0] = trail.r / 255;
+      cachedPalette.trail[1] = trail.g / 255;
+      cachedPalette.trail[2] = trail.b / 255;
+      cachedPalette.head[0] = head.r / 255;
+      cachedPalette.head[1] = head.g / 255;
+      cachedPalette.head[2] = head.b / 255;
+      cachedPalette.accent[0] = accent.r / 255;
+      cachedPalette.accent[1] = accent.g / 255;
+      cachedPalette.accent[2] = accent.b / 255;
+      cachedPalette.trailRgb = trail;
+      cachedPalette.headRgb = head;
+      cachedPalette.accentRgb = accent;
     }
 
     function level(input) {
@@ -972,7 +1026,10 @@
     }
 
     function selectedTheme() {
-      return document.querySelector("input[name='theme']:checked")?.value || "unit01";
+      for (const radio of controls.theme) {
+        if (radio.checked) return radio.value;
+      }
+      return "unit01";
     }
 
     function normalizeHex(value) {
@@ -1008,8 +1065,7 @@
       controls.customTrail.value = normalizeHex(theme.trail);
       controls.customHead.value = normalizeHex(theme.head);
       controls.customAccent.value = normalizeHex(theme.accent);
-      document.querySelector("input[name='theme'][value='custom'] + .theme-chip")
-        ?.style.setProperty("--chip-color", controls.customHead.value);
+      domCache.customChip?.style.setProperty("--chip-color", controls.customHead.value);
     }
 
     function syncCustomThemeFromControls(store = true) {
@@ -1019,8 +1075,7 @@
         head: normalizeHex(controls.customHead.value),
         accent: normalizeHex(controls.customAccent.value)
       };
-      document.querySelector("input[name='theme'][value='custom'] + .theme-chip")
-        ?.style.setProperty("--chip-color", themes.custom.head);
+      domCache.customChip?.style.setProperty("--chip-color", themes.custom.head);
       if (store) writeStoredTheme(themes.custom);
     }
 
@@ -1048,38 +1103,69 @@
       root.style.setProperty("--theme-accent", theme.accent);
     }
 
-    function setTheme(themeKey, rebuild = false, syncControls = true) {
+    function setTheme(themeKey, rebuild = false, syncControls = true, forceApply = false) {
       if (!themes[themeKey]) return;
+      if (!forceApply && activeThemeApplied === themeKey && !rebuild) return;
       if (syncControls) applyColorControls(themes[themeKey]);
-      const radio = document.querySelector(`input[name='theme'][value='${themeKey}']`);
+      const radio = domCache.themeRadios[themeKey];
       if (radio && !radio.checked) radio.checked = true;
       demo.theme = themeKey;
+      activeThemeApplied = themeKey;
+      refreshCachedPalette();
       applyPageTheme(themes[demo.theme]);
-      document.querySelectorAll(".theme-step").forEach((step) => {
+      for (const step of domCache.themeSteps) {
         step.classList.toggle("active", step.dataset.theme === demo.theme);
-      });
+      }
       if (rebuild) resize(true);
     }
 
+    function renderPaletteNode(node) {
+      const theme = themes[node.dataset.palette];
+      const labels = paletteLabels[language];
+      node.innerHTML = [
+        ["bg", theme.bg],
+        ["trail", theme.trail],
+        ["head", theme.head],
+        ["accent", theme.accent]
+      ].map(([key, color]) => `
+        <div class="palette-chip" style="--chip:${color}">
+          <strong>${labels[key]}</strong>
+          <span>${color.toUpperCase()}</span>
+        </div>
+      `).join("");
+    }
+
+    function renderPaletteNotes(onlyKey = null) {
+      for (const node of domCache.paletteNodes) {
+        if (onlyKey && node.dataset.palette !== onlyKey) continue;
+        renderPaletteNode(node);
+      }
+    }
+
+    let customJumpTimer = 0;
     function goToCustomTheme() {
+      const wasCustom = demo.theme === "custom";
       syncCustomThemeFromControls(true);
-      setTheme("custom", false, false);
-      renderPaletteNotes();
-      customJumpInProgress = true;
-      document.getElementById("customThemeStep").scrollIntoView({ behavior: "smooth", block: "center" });
-      window.setTimeout(() => {
-        customJumpInProgress = false;
-        syncThemeFromScroll();
-      }, 900);
+      setTheme("custom", false, false, true);
+      renderPaletteNotes("custom");
+      if (!wasCustom) {
+        customJumpInProgress = true;
+        domCache.customStep.scrollIntoView({ behavior: "smooth", block: "center" });
+        window.clearTimeout(customJumpTimer);
+        customJumpTimer = window.setTimeout(() => {
+          customJumpInProgress = false;
+          syncThemeFromScroll();
+        }, 900);
+      }
     }
 
     function applyLanguage() {
       document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
-      document.getElementById("langCode").textContent = language === "zh" ? "EN" : "中";
-      document.querySelectorAll("[data-i18n]").forEach((node) => {
+      domCache.langCode.textContent = language === "zh" ? "EN" : "中";
+      for (const node of domCache.i18nNodes) {
         const key = node.dataset.i18n;
         node.textContent = strings[language][key] || node.textContent;
-      });
+      }
       renderPaletteNotes();
     }
 
@@ -1131,23 +1217,740 @@
       }
     }
 
-    function renderPaletteNotes() {
-      document.querySelectorAll("[data-palette]").forEach((node) => {
-        const theme = themes[node.dataset.palette];
-        const labels = paletteLabels[language];
-        node.innerHTML = [
-          ["bg", theme.bg],
-          ["trail", theme.trail],
-          ["head", theme.head],
-          ["accent", theme.accent]
-        ].map(([key, color]) => `
-          <div class="palette-chip" style="--chip:${color}">
-            <strong>${labels[key]}</strong>
-            <span>${color.toUpperCase()}</span>
-          </div>
-        `).join("");
-      });
+    // Build tightly-packed single-channel (R8) glyph atlas and free temporary canvas immediately
+    function buildGlyphAtlas(size) {
+      const atlasCols = 10;
+      const atlasRows = Math.ceil(totalGlyphCount / atlasCols);
+      const padX = 2;
+      const padTop = Math.max(2, Math.ceil(size * 0.1));
+      const cellW = Math.ceil(size * 1.1) + padX * 2;
+      const cellH = Math.ceil(size * 1.2) + padTop * 2;
+      const atlasW = atlasCols * cellW;
+      const atlasH = atlasRows * cellH;
+
+      const atlasCanvas = document.createElement("canvas");
+      atlasCanvas.width = atlasW;
+      atlasCanvas.height = atlasH;
+      const actx = atlasCanvas.getContext("2d", { willReadFrequently: true });
+      actx.clearRect(0, 0, atlasW, atlasH);
+      actx.font = `800 ${size}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      actx.textAlign = "center";
+      actx.textBaseline = "top";
+      actx.fillStyle = "#ffffff";
+
+      for (let i = 0; i < totalGlyphCount; i++) {
+        const gx = i % atlasCols;
+        const gy = (i / atlasCols) | 0;
+        actx.fillText(chars[i], gx * cellW + cellW * 0.5, gy * cellH + padTop);
+      }
+
+      const rgba = actx.getImageData(0, 0, atlasW, atlasH).data;
+      const alphaOnly = new Uint8Array(atlasW * atlasH);
+      for (let p = 0, s = 3; p < alphaOnly.length; p++, s += 4) {
+        alphaOnly[p] = rgba[s];
+      }
+      // Immediately release 2D canvas backing bitmap from RAM
+      atlasCanvas.width = 0;
+      atlasCanvas.height = 0;
+
+      return { alphaBytes: alphaOnly, fontSize: size, atlasCols, cellW, cellH, padTop, atlasW, atlasH };
     }
+
+    // =========================================================================
+    // WebGL2 GPU-Instanced Renderer + Pre-Merged Multi-Scale Gaussian Bloom
+    // =========================================================================
+    function createWebGL2Renderer() {
+      const gl = canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: "low-power",
+        desynchronized: true
+      });
+      if (!gl) return null;
+
+      canvas.__gl = gl;
+      canvas.dataset.rendererMode = "webgl2";
+
+      function compileShader(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          console.error(gl.getShaderInfoLog(shader));
+          gl.deleteShader(shader);
+          return null;
+        }
+        return shader;
+      }
+
+      function createProgram(vsSrc, fsSrc) {
+        const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+        const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+        if (!vs || !fs) return null;
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          console.error(gl.getProgramInfoLog(prog));
+          gl.deleteProgram(prog);
+          return null;
+        }
+        return prog;
+      }
+
+      const glyphVS = `#version 300 es
+        precision highp float;
+        precision highp int;
+
+        uniform sampler2D u_colTex;
+        uniform highp usampler2D u_gridTex;
+        uniform sampler2D u_curveLut;
+        uniform int u_maxSteps;
+        uniform int u_passMode;
+        uniform vec2 u_resolution;
+        uniform float u_rowStep;
+        uniform vec2 u_cellSize;
+        uniform float u_padTop;
+        uniform int u_atlasCols;
+        uniform vec2 u_atlasTexSize;
+        uniform vec3 u_trailColor;
+        uniform vec3 u_headColor;
+        uniform vec3 u_accentColor;
+        uniform float u_invDemoTail;
+        uniform float u_demoTail;
+        uniform float u_brightness;
+
+        out vec2 v_uv;
+        out vec4 v_color;
+
+        void main() {
+          int col = gl_InstanceID / u_maxSteps;
+          int stepIdx = gl_InstanceID - col * u_maxSteps;
+
+          vec4 colInfo = texelFetch(u_colTex, ivec2(col, 0), 0);
+          float colX = colInfo.x;
+          float head = colInfo.y;
+          float tailLength = colInfo.z;
+          float rows = colInfo.w;
+
+          int iRows = int(rows);
+          int iHeadRow = int(floor(head));
+          if (iHeadRow >= iRows) iHeadRow -= iRows;
+          int iRow = iHeadRow - stepIdx;
+          if (iRow < 0) iRow += iRows;
+
+          float distance = head - float(iRow);
+          if (distance < 0.0) distance += rows;
+
+          if (distance > tailLength || (u_passMode == 1 && distance >= u_demoTail)) {
+            gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+            v_uv = vec2(0.0);
+            v_color = vec4(0.0);
+            return;
+          }
+
+          float yTop = float(iRow) * u_rowStep - u_rowStep * 2.0;
+          if (yTop < -u_rowStep || yTop > u_resolution.y + u_rowStep) {
+            gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+            v_uv = vec2(0.0);
+            v_color = vec4(0.0);
+            return;
+          }
+
+          uint packed = texelFetch(u_gridTex, ivec2(col, iRow), 0).r;
+          int glyphIdx = int(packed & 127u);
+          bool useAccent = (packed & 128u) != 0u;
+
+          float t = clamp(distance * u_invDemoTail, 0.0, 1.0);
+          vec3 curve = texture(u_curveLut, vec2(t, 0.5)).rgb;
+          float intensity = curve.r;
+          float colorBlend = curve.g;
+          float haloWeight = curve.b;
+
+          vec3 baseColor = mix(u_trailColor, u_headColor, colorBlend);
+          vec3 color = useAccent ? mix(baseColor, u_accentColor, 0.72) : baseColor;
+
+          float alpha;
+          if (u_passMode == 0) {
+            alpha = min(1.0, intensity * u_brightness * (useAccent ? 1.08 : 1.0));
+          } else {
+            alpha = min(1.0, intensity * u_brightness * haloWeight * (useAccent ? 1.18 : 1.0));
+            if (alpha <= 0.008) {
+              gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+              v_uv = vec2(0.0);
+              v_color = vec4(0.0);
+              return;
+            }
+          }
+
+          int gx = glyphIdx % u_atlasCols;
+          int gy = glyphIdx / u_atlasCols;
+          vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+          vec2 px = vec2(floor(colX + 0.5) - floor(u_cellSize.x * 0.5), floor(yTop + 0.5) - u_padTop) + corner * u_cellSize;
+          vec2 ndc = vec2((px.x / u_resolution.x) * 2.0 - 1.0, 1.0 - (px.y / u_resolution.y) * 2.0);
+          gl_Position = vec4(ndc, 0.0, 1.0);
+          v_uv = (vec2(float(gx), float(gy)) + corner) * u_cellSize / u_atlasTexSize;
+          v_color = vec4(color, alpha);
+        }
+      `;
+
+      const glyphFS = `#version 300 es
+        precision mediump float;
+        uniform sampler2D u_atlas;
+        in vec2 v_uv;
+        in vec4 v_color;
+        out vec4 fragColor;
+        void main() {
+          fragColor = vec4(v_color.rgb, v_color.a * texture(u_atlas, v_uv).r);
+        }
+      `;
+
+      const fullscreenVS = `#version 300 es
+        precision highp float;
+        out vec2 v_uv;
+        void main() {
+          vec2 pos = vec2(
+            gl_VertexID == 1 ? 3.0 : -1.0,
+            gl_VertexID == 2 ? 3.0 : -1.0
+          );
+          v_uv = pos * 0.5 + 0.5;
+          gl_Position = vec4(pos, 0.0, 1.0);
+        }
+      `;
+
+      const blurFS = `#version 300 es
+        precision mediump float;
+        uniform sampler2D u_tex;
+        uniform vec2 u_dir;
+        in vec2 v_uv;
+        out vec4 fragColor;
+        void main() {
+          vec3 sum = texture(u_tex, v_uv).rgb * 0.2270270270;
+          vec2 d1 = u_dir * 1.3846153846;
+          vec2 d2 = u_dir * 3.2307692308;
+          sum += (texture(u_tex, v_uv + d1).rgb + texture(u_tex, v_uv - d1).rgb) * 0.3162162162;
+          sum += (texture(u_tex, v_uv + d2).rgb + texture(u_tex, v_uv - d2).rgb) * 0.0702702703;
+          fragColor = vec4(sum, 1.0);
+        }
+      `;
+
+      const mergeFS = `#version 300 es
+        precision mediump float;
+        uniform sampler2D u_tex;
+        uniform float u_weight;
+        in vec2 v_uv;
+        out vec4 fragColor;
+        void main() {
+          fragColor = vec4(texture(u_tex, v_uv).rgb * u_weight, 1.0);
+        }
+      `;
+
+      const bgCompositeFS = `#version 300 es
+        precision mediump float;
+        uniform sampler2D u_bloom;
+        uniform vec3 u_bgColor;
+        uniform float u_bloomGain;
+        in vec2 v_uv;
+        out vec4 fragColor;
+        void main() {
+          vec3 col = u_bgColor;
+          if (u_bloomGain > 0.0001) {
+            col += texture(u_bloom, v_uv).rgb * u_bloomGain;
+          }
+          fragColor = vec4(col, 1.0);
+        }
+      `;
+
+      const glyphProg = createProgram(glyphVS, glyphFS);
+      const blurProg = createProgram(fullscreenVS, blurFS);
+      const mergeProg = createProgram(fullscreenVS, mergeFS);
+      const bgProg = createProgram(fullscreenVS, bgCompositeFS);
+      if (!glyphProg || !blurProg || !mergeProg || !bgProg) return null;
+
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+
+      const gLoc = {
+        colTex: gl.getUniformLocation(glyphProg, "u_colTex"),
+        gridTex: gl.getUniformLocation(glyphProg, "u_gridTex"),
+        atlas: gl.getUniformLocation(glyphProg, "u_atlas"),
+        curveLut: gl.getUniformLocation(glyphProg, "u_curveLut"),
+        maxSteps: gl.getUniformLocation(glyphProg, "u_maxSteps"),
+        passMode: gl.getUniformLocation(glyphProg, "u_passMode"),
+        resolution: gl.getUniformLocation(glyphProg, "u_resolution"),
+        rowStep: gl.getUniformLocation(glyphProg, "u_rowStep"),
+        cellSize: gl.getUniformLocation(glyphProg, "u_cellSize"),
+        padTop: gl.getUniformLocation(glyphProg, "u_padTop"),
+        atlasCols: gl.getUniformLocation(glyphProg, "u_atlasCols"),
+        atlasTexSize: gl.getUniformLocation(glyphProg, "u_atlasTexSize"),
+        trailColor: gl.getUniformLocation(glyphProg, "u_trailColor"),
+        headColor: gl.getUniformLocation(glyphProg, "u_headColor"),
+        accentColor: gl.getUniformLocation(glyphProg, "u_accentColor"),
+        invDemoTail: gl.getUniformLocation(glyphProg, "u_invDemoTail"),
+        demoTail: gl.getUniformLocation(glyphProg, "u_demoTail"),
+        brightness: gl.getUniformLocation(glyphProg, "u_brightness")
+      };
+
+      const bLoc = {
+        tex: gl.getUniformLocation(blurProg, "u_tex"),
+        dir: gl.getUniformLocation(blurProg, "u_dir")
+      };
+
+      const mLoc = {
+        tex: gl.getUniformLocation(mergeProg, "u_tex"),
+        weight: gl.getUniformLocation(mergeProg, "u_weight")
+      };
+
+      const bgLoc = {
+        bloom: gl.getUniformLocation(bgProg, "u_bloom"),
+        bgColor: gl.getUniformLocation(bgProg, "u_bgColor"),
+        bloomGain: gl.getUniformLocation(bgProg, "u_bloomGain")
+      };
+
+      const atlasTex = gl.createTexture();
+      const colTex = gl.createTexture();
+      const gridTex = gl.createTexture();
+      const curveLutTex = gl.createTexture();
+
+      // Build static curve LUT once (independent of demo.tail because t = distance / demo.tail)
+      const curveLutBytes = new Uint8Array(CURVE_LUT_SIZE * 4);
+      for (let i = 0; i < CURVE_LUT_SIZE; i++) {
+        const t = i / (CURVE_LUT_SIZE - 1);
+        let intensity;
+        if (t < 0.4) {
+          intensity = 0.76 + Math.pow(1 - t / 0.4, 0.65) * 0.24;
+        } else if (t < 0.7) {
+          intensity = 0.36 + Math.pow(1 - (t - 0.4) / 0.3, 1.45) * 0.34;
+        } else {
+          intensity = 0.12 + Math.pow(1 - (t - 0.7) / 0.3, 2.4) * 0.2;
+        }
+        const colorBlend = Math.pow(1 - t, 2.2);
+        const haloWeight = Math.pow(colorBlend, 0.85);
+        const idx = i << 2;
+        curveLutBytes[idx] = Math.round(Math.max(0, Math.min(1, intensity)) * 255);
+        curveLutBytes[idx + 1] = Math.round(Math.max(0, Math.min(1, colorBlend)) * 255);
+        curveLutBytes[idx + 2] = Math.round(Math.max(0, Math.min(1, haloWeight)) * 255);
+        curveLutBytes[idx + 3] = 255;
+      }
+
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, curveLutTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, CURVE_LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, curveLutBytes);
+
+      gl.useProgram(glyphProg);
+      gl.uniform1i(gLoc.colTex, 0);
+      gl.uniform1i(gLoc.gridTex, 1);
+      gl.uniform1i(gLoc.atlas, 2);
+      gl.uniform1i(gLoc.curveLut, 3);
+
+      gl.useProgram(blurProg);
+      gl.uniform1i(bLoc.tex, 4);
+
+      gl.useProgram(mergeProg);
+      gl.uniform1i(mLoc.tex, 4);
+
+      gl.useProgram(bgProg);
+      gl.uniform1i(bgLoc.bloom, 4);
+
+      function createFBO(w, h) {
+        const tex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { fbo, tex, w, h };
+      }
+
+      function destroyFBO(target) {
+        if (!target) return;
+        gl.deleteFramebuffer(target.fbo);
+        gl.deleteTexture(target.tex);
+      }
+
+      let atlasMeta = null;
+      let allocatedCols = 0;
+      let allocatedRows = 0;
+      let fboQ1 = null;
+      let fboQ2 = null;
+      let fboE1 = null;
+      let fboE2 = null;
+
+      function ensureAtlas(size) {
+        if (atlasMeta && atlasMeta.fontSize === size) return;
+        const built = buildGlyphAtlas(size);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, built.atlasW, built.atlasH, 0, gl.RED, gl.UNSIGNED_BYTE, built.alphaBytes);
+        // Drop CPU typed-array copy immediately after GPU upload
+        atlasMeta = {
+          fontSize: built.fontSize,
+          atlasCols: built.atlasCols,
+          cellW: built.cellW,
+          cellH: built.cellH,
+          padTop: built.padTop,
+          atlasW: built.atlasW,
+          atlasH: built.atlasH
+        };
+      }
+
+      function releaseEighthFBOs() {
+        destroyFBO(fboE1);
+        destroyFBO(fboE2);
+        fboE1 = null;
+        fboE2 = null;
+      }
+
+      function releaseTransientFBOs() {
+        destroyFBO(fboQ1);
+        destroyFBO(fboQ2);
+        fboQ1 = null;
+        fboQ2 = null;
+        releaseEighthFBOs();
+      }
+
+      function ensureQuarterFBOs(w, h) {
+        const qw = Math.max(64, w >> 2);
+        const qh = Math.max(64, h >> 2);
+        if (fboQ1 && fboQ1.w === qw && fboQ1.h === qh && fboQ2) return;
+        destroyFBO(fboQ1);
+        destroyFBO(fboQ2);
+        fboQ1 = createFBO(qw, qh);
+        fboQ2 = createFBO(qw, qh);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+
+      function ensureEighthFBOs(w, h) {
+        const ew = Math.max(32, w >> 3);
+        const eh = Math.max(32, h >> 3);
+        if (fboE1 && fboE1.w === ew && fboE1.h === eh && fboE2) return;
+        releaseEighthFBOs();
+        fboE1 = createFBO(ew, eh);
+        fboE2 = createFBO(ew, eh);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+
+      function ensureDataTextures() {
+        if (allocatedCols !== colCount || allocatedRows !== rowCount) {
+          allocatedCols = colCount;
+          allocatedRows = rowCount;
+
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, colTex);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, allocatedCols, 1, 0, gl.RGBA, gl.FLOAT, colData);
+
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, gridTex);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, allocatedCols, allocatedRows, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, gridBytes);
+          gridDirty = false;
+        } else {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, colTex);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, allocatedCols, 1, gl.RGBA, gl.FLOAT, colData);
+
+          if (gridDirty) {
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, gridTex);
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, allocatedCols, allocatedRows, gl.RED_INTEGER, gl.UNSIGNED_BYTE, gridBytes);
+            gridDirty = false;
+          }
+        }
+      }
+
+      function runBlur(srcTex, dstFbo, dirX, dirY) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo.fbo);
+        gl.viewport(0, 0, dstFbo.w, dstFbo.h);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, srcTex);
+        gl.uniform2f(bLoc.dir, dirX, dirY);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      return {
+        onResize() {
+          ensureAtlas(fontSize);
+          releaseTransientFBOs();
+        },
+        releaseTransient() {
+          releaseTransientFBOs();
+        },
+        render() {
+          if (!atlasMeta || colCount === 0) return;
+          ensureDataTextures();
+          gl.bindVertexArray(vao);
+
+          const haloPx = 64 * dpr * demo.halo;
+          const hasBloom = demo.halo > 0.01 && demo.brightness > 0.01;
+
+          gl.useProgram(glyphProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, colTex);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, gridTex);
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, curveLutTex);
+
+          gl.uniform2f(gLoc.resolution, width, height);
+          gl.uniform1f(gLoc.rowStep, rowStep);
+          gl.uniform2f(gLoc.cellSize, atlasMeta.cellW, atlasMeta.cellH);
+          gl.uniform1f(gLoc.padTop, atlasMeta.padTop);
+          gl.uniform1i(gLoc.atlasCols, atlasMeta.atlasCols);
+          gl.uniform2f(gLoc.atlasTexSize, atlasMeta.atlasW, atlasMeta.atlasH);
+          gl.uniform3fv(gLoc.trailColor, cachedPalette.trail);
+          gl.uniform3fv(gLoc.headColor, cachedPalette.head);
+          gl.uniform3fv(gLoc.accentColor, cachedPalette.accent);
+          gl.uniform1f(gLoc.invDemoTail, 1.0 / demo.tail);
+          gl.uniform1f(gLoc.demoTail, demo.tail);
+          gl.uniform1f(gLoc.brightness, demo.brightness);
+
+          let bloomGain = 0;
+          if (hasBloom) {
+            ensureQuarterFBOs(width, height);
+            const glowSteps = Math.min(maxTailLength + 1, demo.tail + 1);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fboQ1.fbo);
+            gl.viewport(0, 0, fboQ1.w, fboQ1.h);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+            gl.uniform1i(gLoc.maxSteps, glowSteps);
+            gl.uniform1i(gLoc.passMode, 1);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, colCount * glowSteps);
+
+            gl.disable(gl.BLEND);
+            gl.useProgram(blurProg);
+            const qStep = Math.max(0.6, Math.min(2.2, haloPx / 12.0));
+            runBlur(fboQ1.tex, fboQ2, qStep / fboQ1.w, 0);
+            runBlur(fboQ2.tex, fboQ1, 0, qStep / fboQ1.h);
+
+            if (haloPx > 14.0) {
+              ensureEighthFBOs(width, height);
+              const eStep = Math.max(0.9, Math.min(2.8, haloPx / 24.0));
+              runBlur(fboQ1.tex, fboE2, eStep / fboE1.w, 0);
+              runBlur(fboE2.tex, fboE1, 0, eStep / fboE1.h);
+              gl.bindFramebuffer(gl.FRAMEBUFFER, fboQ1.fbo);
+              gl.viewport(0, 0, fboQ1.w, fboQ1.h);
+              gl.enable(gl.BLEND);
+              gl.blendFunc(gl.ONE, gl.ONE);
+              gl.useProgram(mergeProg);
+              gl.activeTexture(gl.TEXTURE4);
+              gl.bindTexture(gl.TEXTURE_2D, fboE1.tex);
+              gl.uniform1f(mLoc.weight, 0.85);
+              gl.drawArrays(gl.TRIANGLES, 0, 3);
+            } else {
+              releaseEighthFBOs();
+            }
+            bloomGain = 0.82 * (0.55 + demo.halo * 0.65);
+          } else {
+            releaseTransientFBOs();
+          }
+
+          // Single opaque fullscreen background + bloom pass (zero gl.clear, zero blend read)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, width, height);
+          gl.disable(gl.BLEND);
+          if (bloomGain > 0.0001 && fboQ1) {
+            gl.useProgram(bgProg);
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, fboQ1.tex);
+            gl.uniform3fv(bgLoc.bgColor, cachedPalette.bg);
+            gl.uniform1f(bgLoc.bloomGain, bloomGain);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+          } else {
+            gl.clearColor(cachedPalette.bg[0], cachedPalette.bg[1], cachedPalette.bg[2], 1.0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+          }
+
+          // Single instanced draw call for all sharp glyphs
+          const sharpSteps = maxTailLength + 1;
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.useProgram(glyphProg);
+          gl.uniform1i(gLoc.maxSteps, sharpSteps);
+          gl.uniform1i(gLoc.passMode, 0);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, colCount * sharpSteps);
+        }
+      };
+    }
+
+    // Fast Canvas 2D Fallback (zero per-glyph shadowBlur)
+    function createCanvas2DFallback() {
+      if (canvas.__gl) {
+        const fresh = canvas.cloneNode(false);
+        canvas.replaceWith(fresh);
+        canvas = fresh;
+      }
+      const ctx = canvas.getContext("2d", { alpha: false });
+      canvas.dataset.rendererMode = "canvas2d-fast";
+      const glowCanvas = document.createElement("canvas");
+      const glowCtx = glowCanvas.getContext("2d");
+      const glowBlurCanvas = document.createElement("canvas");
+      const glowBlurCtx = glowBlurCanvas.getContext("2d");
+
+      function ensureGlowCanvases() {
+        const gw = Math.max(64, width >> 2);
+        const gh = Math.max(64, height >> 2);
+        if (glowCanvas.width === gw && glowCanvas.height === gh) return;
+        glowCanvas.width = gw;
+        glowCanvas.height = gh;
+        glowBlurCanvas.width = gw;
+        glowBlurCanvas.height = gh;
+        glowCtx.font = `800 ${Math.max(4, Math.round(fontSize * 0.25))}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        glowCtx.textAlign = "center";
+        glowCtx.textBaseline = "top";
+      }
+
+      function releaseGlowCanvases() {
+        glowCanvas.width = 0;
+        glowCanvas.height = 0;
+        glowBlurCanvas.width = 0;
+        glowBlurCanvas.height = 0;
+      }
+
+      return {
+        onResize() {
+          ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          releaseGlowCanvases();
+        },
+        releaseTransient() {
+          releaseGlowCanvases();
+        },
+        render() {
+          ctx.fillStyle = cachedPalette.bgHex;
+          ctx.fillRect(0, 0, width, height);
+          const doGlow = demo.halo > 0.01 && demo.brightness > 0.01;
+          if (doGlow) {
+            ensureGlowCanvases();
+            glowCtx.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
+          } else {
+            releaseGlowCanvases();
+          }
+
+          const tr = cachedPalette.trailRgb;
+          const hd = cachedPalette.headRgb;
+          const ac = cachedPalette.accentRgb;
+
+          for (let c = 0; c < colCount; c++) {
+            const base = c << 2;
+            const x = Math.round(colData[base]);
+            const head = colData[base + 1];
+            const tail = colData[base + 2];
+            const headRow = Math.floor(head) % rowCount;
+            const maxStep = Math.floor(tail);
+
+            for (let s = 0; s <= maxStep; s++) {
+              let row = headRow - s;
+              if (row < 0) row += rowCount;
+              let distance = head - row;
+              if (distance < 0) distance += rowCount;
+              if (distance > tail) continue;
+
+              const y = row * rowStep - rowStep * 2;
+              if (y < -rowStep || y > height + rowStep) continue;
+
+              const t = Math.min(distance / demo.tail, 1);
+              let intensity;
+              if (t < 0.4) {
+                intensity = 0.76 + Math.pow(1 - t / 0.4, 0.65) * 0.24;
+              } else if (t < 0.7) {
+                intensity = 0.36 + Math.pow(1 - (t - 0.4) / 0.3, 1.45) * 0.34;
+              } else {
+                intensity = 0.12 + Math.pow(1 - (t - 0.7) / 0.3, 2.4) * 0.2;
+              }
+              const colorBlend = Math.pow(1 - t, 2.2);
+              const packed = gridBytes[row * colCount + c];
+              const glyph = chars[packed & 127];
+              const useAccent = (packed & 128) !== 0;
+
+              let r = tr.r + (hd.r - tr.r) * colorBlend;
+              let g = tr.g + (hd.g - tr.g) * colorBlend;
+              let b = tr.b + (hd.b - tr.b) * colorBlend;
+              if (useAccent) {
+                r += (ac.r - r) * 0.72;
+                g += (ac.g - g) * 0.72;
+                b += (ac.b - b) * 0.72;
+              }
+              const ri = r | 0;
+              const gi = g | 0;
+              const bi = b | 0;
+              const alpha = Math.min(1, intensity * demo.brightness * (useAccent ? 1.08 : 1));
+              ctx.fillStyle = `rgba(${ri},${gi},${bi},${alpha.toFixed(3)})`;
+              ctx.fillText(glyph, x, y);
+
+              if (doGlow && colorBlend > 0.12) {
+                glowCtx.fillStyle = `rgba(${ri},${gi},${bi},${Math.min(1, alpha * colorBlend).toFixed(3)})`;
+                glowCtx.fillText(glyph, x * 0.25, y * 0.25);
+              }
+            }
+          }
+
+          if (doGlow) {
+            glowBlurCtx.clearRect(0, 0, glowBlurCanvas.width, glowBlurCanvas.height);
+            glowBlurCtx.filter = `blur(${Math.max(1, Math.round(4 * dpr * demo.halo))}px)`;
+            glowBlurCtx.drawImage(glowCanvas, 0, 0);
+            glowBlurCtx.filter = "none";
+
+            ctx.save();
+            ctx.globalCompositeOperation = "lighter";
+            ctx.globalAlpha = Math.min(1, 0.75 * demo.halo);
+            ctx.drawImage(glowBlurCanvas, 0, 0, width, height);
+            ctx.restore();
+          }
+        }
+      };
+    }
+
+    let renderer = createWebGL2Renderer() || createCanvas2DFallback();
+
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      stopLoop();
+    }, false);
+
+    canvas.addEventListener("webglcontextrestored", () => {
+      renderer = createWebGL2Renderer() || createCanvas2DFallback();
+      width = 0;
+      resize(true);
+      renderFrame(performance.now(), 0);
+      scheduleFrame();
+    }, false);
 
     function readControls(rebuild = true) {
       setTheme(selectedTheme(), false);
@@ -1157,134 +1960,173 @@
       demo.brightness = mapLevel(controls.brightness, 0.28, 1.75);
       demo.halo = mapLevel(controls.halo, 0, 1);
       demo.tail = Math.round(mapLevel(controls.tail, 12, 30));
-      document.querySelectorAll(".control-row input[type='range']").forEach((input) => {
-        const output = input.parentElement.querySelector("output");
-        output.textContent = `${input.value}/10`;
-      });
+      for (const item of domCache.rangeInputs) {
+        item.output.textContent = `${item.input.value}/10`;
+      }
       if (rebuild) resize(true);
     }
 
     function resize(force = false) {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const nextWidth = Math.floor(canvas.clientWidth * dpr);
-      const nextHeight = Math.floor(canvas.clientHeight * dpr);
+      const nextWidth = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const nextHeight = Math.max(1, Math.floor(window.innerHeight * dpr));
       if (!force && nextWidth === width && nextHeight === height) return;
       width = nextWidth;
       height = nextHeight;
       canvas.width = width;
       canvas.height = height;
-      const fontSize = Math.max(13, Math.round(20 * dpr * demo.size));
-      const rowStep = Math.round(fontSize * 1.25);
+
+      fontSize = Math.max(13, Math.round(20 * dpr * demo.size));
+      rowStep = Math.round(fontSize * 1.25);
       const columnStep = Math.max(fontSize * 1.35, Math.round(fontSize * (3.25 - demo.density)));
-      ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      const count = Math.ceil(width / columnStep) + 2;
-      const oldColumns = columns;
-      columns = Array.from({ length: count }, (_, index) => {
-        const rows = Math.ceil(height / rowStep) + 4;
-        const previous = oldColumns[index];
-        return {
-          x: index * columnStep + columnStep * 0.5,
-          rows,
-          rowStep,
-          head: previous ? (previous.head / previous.rows) * rows : Math.random() * rows,
-          lastHead: previous ? Math.floor((previous.head / previous.rows) * rows) : 0,
-          speed: 7 + Math.random() * 8,
-          tail: Math.round(demo.tail * (1.25 + Math.random() * 1.2)),
-          glyphs: Array.from({ length: rows }, (_, row) => previous?.glyphs[row] || pick()),
-          accents: Array.from({ length: rows }, (_, row) => previous?.accents[row] ?? Math.random() < 0.055)
-        };
-      });
+      const nextColCount = Math.ceil(width / columnStep) + 2;
+      const nextRowCount = Math.ceil(height / rowStep) + 4;
+
+      const prevColCount = colCount;
+      const prevRowCount = rowCount;
+      const prevColData = colData;
+      const prevGrid = gridBytes;
+
+      const nextColData = new Float32Array(nextColCount * 4);
+      const nextLastHead = new Int32Array(nextColCount);
+      const nextSpeed = new Float32Array(nextColCount);
+      const nextGrid = new Uint8Array(nextColCount * nextRowCount);
+      let nextMaxTail = 0;
+
+      for (let c = 0; c < nextColCount; c++) {
+        const hasPrev = prevColData && c < prevColCount && prevRowCount > 0;
+        const head = hasPrev
+          ? ((prevColData[(c << 2) + 1] / prevRowCount) * nextRowCount) % nextRowCount
+          : Math.random() * nextRowCount;
+        const tail = Math.min(nextRowCount - 1, Math.round(demo.tail * (1.25 + Math.random() * 1.2)));
+        if (tail > nextMaxTail) nextMaxTail = tail;
+
+        const base = c << 2;
+        nextColData[base] = c * columnStep + columnStep * 0.5;
+        nextColData[base + 1] = head;
+        nextColData[base + 2] = tail;
+        nextColData[base + 3] = nextRowCount;
+
+        nextLastHead[c] = hasPrev ? (Math.floor(head) % nextRowCount) : 0;
+        nextSpeed[c] = 7 + Math.random() * 8;
+
+        for (let r = 0; r < nextRowCount; r++) {
+          if (prevGrid && c < prevColCount && r < prevRowCount) {
+            nextGrid[r * nextColCount + c] = prevGrid[r * prevColCount + c];
+          } else {
+            const accentBit = Math.random() < 0.055 ? 128 : 0;
+            nextGrid[r * nextColCount + c] = accentBit | pickIndex();
+          }
+        }
+      }
+
+      colCount = nextColCount;
+      rowCount = nextRowCount;
+      maxTailLength = nextMaxTail;
+      colData = nextColData;
+      colLastHead = nextLastHead;
+      colSpeed = nextSpeed;
+      gridBytes = nextGrid;
+      gridDirty = true;
+
+      renderer.onResize();
+    }
+
+    function advanceColumns(delta) {
+      let dirty = false;
+      const speedMul = demo.speed * delta;
+      for (let c = 0; c < colCount; c++) {
+        const base = c << 2;
+        const prevHead = colLastHead[c];
+        let nextHead = colData[base + 1] + colSpeed[c] * speedMul;
+        if (nextHead >= rowCount) nextHead %= rowCount;
+        colData[base + 1] = nextHead;
+
+        const headRow = Math.floor(nextHead) % rowCount;
+        if (headRow !== prevHead) {
+          let crossed = headRow - prevHead;
+          if (crossed < 0) crossed += rowCount;
+          const tail = colData[base + 2] | 0;
+          for (let step = 1; step <= crossed; step++) {
+            let refreshRow = (prevHead + step - tail - 1) % rowCount;
+            if (refreshRow < 0) refreshRow += rowCount;
+            const accentBit = Math.random() < 0.055 ? 128 : 0;
+            gridBytes[refreshRow * colCount + c] = accentBit | pickIndex();
+          }
+          colLastHead[c] = headRow;
+          dirty = true;
+        }
+      }
+      if (dirty) gridDirty = true;
     }
 
     function renderFrame(now, forcedDelta = null) {
-      resize();
       const delta = forcedDelta ?? Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
-      const theme = themes[demo.theme];
-      const palette = {
-        bg: theme.bg,
-        trail: hexToRgb(theme.trail),
-        head: hexToRgb(theme.head),
-        accent: hexToRgb(theme.accent)
-      };
-      ctx.font = `800 ${Math.max(13, Math.round(20 * dpr * demo.size))}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-      ctx.fillStyle = palette.bg;
-      ctx.fillRect(0, 0, width, height);
-      for (const column of columns) {
-        const previousHead = column.lastHead;
-        column.head = (column.head + column.speed * demo.speed * delta) % column.rows;
-        const headRow = Math.floor(column.head);
-        const crossed = (headRow - previousHead + column.rows) % column.rows;
-        for (let step = 1; step <= crossed; step++) {
-          const refreshRow = (previousHead + step - column.tail - 1 + column.rows) % column.rows;
-          column.glyphs[refreshRow] = pick();
-          column.accents[refreshRow] = Math.random() < 0.055;
-        }
-        column.lastHead = headRow;
-        for (let row = 0; row < column.rows; row++) {
-          const distance = (column.head - row + column.rows) % column.rows;
-          if (distance > column.tail) continue;
-          const t = Math.min(distance / demo.tail, 1);
-          const high = 0.4;
-          const mid = 0.7;
-          let intensity;
-          if (t < high) {
-            const local = t / high;
-            intensity = 0.76 + Math.pow(1 - local, 0.65) * 0.24;
-          } else if (t < mid) {
-            const local = (t - high) / (mid - high);
-            intensity = 0.36 + Math.pow(1 - local, 1.45) * 0.34;
-          } else {
-            const local = (t - mid) / (1 - mid);
-            intensity = 0.12 + Math.pow(1 - local, 2.4) * 0.2;
-          }
-          const colorBlend = Math.pow(1 - t, 2.2);
-          const useAccent = column.accents[row];
-          const baseColor = mix(palette.trail, palette.head, colorBlend);
-          const color = useAccent ? mix(baseColor, palette.accent, 0.72) : baseColor;
-          const y = row * column.rowStep - column.rowStep * 2;
-          ctx.shadowColor = rgba(color, 1);
-          ctx.shadowBlur = 64 * dpr * demo.halo * Math.pow(colorBlend, 0.85) * (useAccent ? 1.18 : 1);
-          ctx.fillStyle = rgba(color, Math.min(1, intensity * demo.brightness * (useAccent ? 1.08 : 1)));
-          ctx.fillText(column.glyphs[row], column.x, y);
-        }
+      advanceColumns(delta);
+      renderer.render();
+    }
+
+    function stopLoop() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
       }
     }
 
-    function frame(now) {
-      renderFrame(now);
-      requestAnimationFrame(frame);
+    function scheduleFrame() {
+      if (rafId || document.hidden) return;
+      rafId = requestAnimationFrame(frame);
     }
+
+    function frame(now) {
+      rafId = 0;
+      if (document.hidden) return;
+      if (lastRenderTime > 0 && now - lastRenderTime < 15.1) {
+        scheduleFrame();
+        return;
+      }
+      lastRenderTime = now;
+      renderFrame(now);
+      scheduleFrame();
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopLoop();
+        renderer.releaseTransient?.();
+      } else {
+        lastTime = performance.now();
+        lastRenderTime = 0;
+        scheduleFrame();
+      }
+    });
 
     window.__glyphRainCaptureFrame = (themeKey, deltaSeconds) => {
       setTheme(themeKey, false);
       renderFrame(lastTime + deltaSeconds * 1000, deltaSeconds);
     };
 
-    const themeSteps = [...document.querySelectorAll(".theme-step")];
-
     function syncThemeFromScroll() {
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-      document.getElementById("scrollCue").classList.toggle("hidden", window.scrollY >= maxScroll - 24);
+      domCache.scrollCue.classList.toggle("hidden", window.scrollY >= maxScroll - 24);
       if (customJumpInProgress) return;
-      const heroBottom = document.getElementById("top").getBoundingClientRect().bottom;
+      const heroBottom = domCache.heroTop.getBoundingClientRect().bottom;
       if (heroBottom > window.innerHeight * 0.42) {
         setTheme("unit01", false);
         return;
       }
       const center = window.innerHeight * 0.5;
-      let active = themeSteps[0];
+      let active = domCache.themeSteps[0];
       let bestDistance = Number.POSITIVE_INFINITY;
-      themeSteps.forEach((step) => {
+      for (const step of domCache.themeSteps) {
         const rect = step.getBoundingClientRect();
         const distance = Math.abs(rect.top + rect.height * 0.5 - center);
         if (distance < bestDistance) {
           bestDistance = distance;
           active = step;
         }
-      });
+      }
       if (active) setTheme(active.dataset.theme, false);
     }
 
@@ -1302,6 +2144,7 @@
       applyLanguage();
     });
     window.addEventListener("resize", () => resize(true));
+    const layoutControls = new Set([controls.density, controls.size, controls.tail]);
     [
       ...controls.theme,
       controls.speed,
@@ -1311,8 +2154,9 @@
       controls.halo,
       controls.tail
     ].forEach((control) => {
-      control.addEventListener("input", () => readControls(control !== controls.brightness && control !== controls.halo));
-      control.addEventListener("change", () => readControls(control !== controls.brightness && control !== controls.halo));
+      const needsRebuild = layoutControls.has(control);
+      control.addEventListener("input", () => readControls(needsRebuild));
+      control.addEventListener("change", () => readControls(needsRebuild));
     });
     [controls.customBg, controls.customTrail, controls.customHead, controls.customAccent].forEach((control) => {
       control.addEventListener("input", goToCustomTheme);
@@ -1321,11 +2165,11 @@
     restoreCustomTheme();
     applyLanguage();
     loadGitHubMeta();
-    document.querySelector("input[name='theme'][value='unit01']").checked = true;
+    domCache.themeRadios.unit01.checked = true;
     readControls(true);
     window.scrollTo(0, 0);
     syncThemeFromScroll();
-    requestAnimationFrame(frame);
+    scheduleFrame();
   </script>
 </body>
 </html>

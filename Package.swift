@@ -13,12 +13,12 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "GlyphRainWallpaper",
-            resources: [
-                .process("Resources")
-            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("WebKit"),
+                .linkedFramework("Metal"),
+                .linkedFramework("QuartzCore"),
+                .linkedFramework("CoreText"),
+                .linkedFramework("CoreGraphics"),
                 .linkedFramework("ServiceManagement")
             ]
         )
