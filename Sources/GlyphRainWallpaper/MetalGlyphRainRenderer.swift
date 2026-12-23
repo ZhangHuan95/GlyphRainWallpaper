@@ -164,7 +164,7 @@ final class GlyphAtlasResource {
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
             ctx.setAllowsFontSmoothing(false)
-            ctx.setShouldSubpixelPositioning(true)
+            ctx.setShouldSubpixelPositionFonts(true)
             ctx.textMatrix = .identity
 
             for i in 0..<lines.count {
